@@ -1,0 +1,32 @@
+name: email-triage
+version: "1.0.0"
+description: "Triage a simulated inbox — label, reply, and rank emails by urgency."
+
+entrypoint: env.py
+class: EmailTriageEnv
+
+tasks:
+  - name: easy
+    description: "Label each email as spam, normal, or urgent"
+    difficulty: easy
+    max_steps: 3
+
+  - name: medium
+    description: "Label each email AND write a one-line reply"
+    difficulty: medium
+    max_steps: 3
+
+  - name: hard
+    description: "Label, reply, AND rank emails by urgency"
+    difficulty: hard
+    max_steps: 3
+
+observation_space:
+  type: object
+  description: "Inbox emails plus task instructions"
+
+action_space:
+  type: object
+  description: "Labels dict, replies dict, priority_order list"
+
+reward_range: [0.0, 1.0]

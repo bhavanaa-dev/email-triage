@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "email-triage"
+version = "1.0.0"
+description = "Email triage OpenEnv environment"
+requires-python = ">=3.10"
+dependencies = [
+    "openenv-core",
+    "pydantic",
+    "openai",
+]
+
+[project.scripts]
+server = "server.app:main"
+
+[tool.openenv]
+entrypoint = "env.py"
+class = "EmailTriageEnv"
+tasks = ["easy", "medium", "hard"]
