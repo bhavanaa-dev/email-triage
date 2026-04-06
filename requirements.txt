@@ -1,0 +1,4 @@
+openenv-core
+pydantic
+openai
+uvicorn
