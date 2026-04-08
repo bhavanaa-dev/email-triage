@@ -5,116 +5,95 @@ import sys
 from openai import OpenAI
 
 API_BASE_URL = os.getenv("API_BASE_URL", "https://router.huggingface.co/v1")
-MODEL_NAME   = os.getenv("MODEL_NAME",   "Qwen/Qwen2.5-72B-Instruct")
-API_KEY      = os.getenv("HF_TOKEN") or os.getenv("API_KEY", "dummy")
-BENCHMARK    = "email-triage"
+MODEL_NAME = os.getenv("MODEL_NAME", "Qwen/Qwen2.5-72B-Instruct")
+API_KEY = os.getenv("HF_TOKEN") or os.getenv("API_KEY", "dummy")
 
-SAMPLE_EMAILS = [
-    {"id": "e1", "subject": "URGENT: Server is down", "body": "Our API crashed. Customers cannot log in.", "sender": "ops@company.com"},
-    {"id": "e2", "subject": "You won a FREE iPhone!", "body": "Click here to claim your prize!", "sender": "scam@fake.com"},
-    {"id": "e3", "subject": "Q3 report for review", "body": "Please find the Q3 report. No rush, end of week is fine.", "sender": "finance@company.com"},
-    {"id": "e4", "subject": "Team lunch Friday?", "body": "Thinking of organising lunch Friday 1pm. You in?", "sender": "colleague@company.com"},
+EMAILS = [
+    {"id": "e1", "subject": "URGENT: Server down", "body": "API crashed, customers cannot login.", "sender": "ops@co.com"},
+    {"id": "e2", "subject": "Free iPhone winner!", "body": "Click to claim prize now!", "sender": "scam@fake.com"},
+    {"id": "e3", "subject": "Q3 report", "body": "Report attached, no rush, end of week fine.", "sender": "fin@co.com"},
+    {"id": "e4", "subject": "Lunch Friday?", "body": "Team lunch Friday 1pm, you in?", "sender": "bob@co.com"},
 ]
+CORRECT = {"e1": "urgent", "e2": "spam", "e3": "normal", "e4": "normal"}
 
-TASK_INSTRUCTIONS = {
-    "easy":   "Label each email as spam, normal, or urgent. Return labels in the 'labels' field.",
-    "medium": "Label each email AND write a short reply. Return labels and replies.",
-    "hard":   "Label, reply, AND rank emails by urgency in priority_order.",
+TASKS = {
+    "easy":   "Label each email: spam, normal, or urgent. Return JSON with 'labels' dict.",
+    "medium": "Label each email AND write a reply. Return JSON with 'labels' and 'replies' dicts.",
+    "hard":   "Label, reply, AND rank by urgency. Return JSON with 'labels', 'replies', 'priority_order'.",
 }
 
-CORRECT_LABELS = {"e1": "urgent", "e2": "spam", "e3": "normal", "e4": "normal"}
-
 def log_start(task, env, model):
-    print(f"[START] task={task} env={env} model={model}", flush=True)
+    sys.stdout.write(f"[START] task={task} env={env} model={model}\n")
+    sys.stdout.flush()
 
 def log_step(step, action, reward, done, error=None):
-    error_val = error if error else "null"
-    done_val  = str(done).lower()
-    action_str = str(action)[:80].replace("\n", " ")
-    print(f"[STEP] step={step} action={action_str} reward={reward:.2f} done={done_val} error={error_val}", flush=True)
+    action_str = json.dumps(action)[:60].replace("\n", " ")
+    sys.stdout.write(f"[STEP] step={step} action={action_str} reward={reward:.2f} done={str(done).lower()} error={error or 'null'}\n")
+    sys.stdout.flush()
 
 def log_end(success, steps, score, rewards):
-    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
-    print(f"[END] success={str(success).lower()} steps={steps} score={score:.3f} rewards={rewards_str}", flush=True)
+    r = ",".join(f"{x:.2f}" for x in rewards)
+    sys.stdout.write(f"[END] success={str(success).lower()} steps={steps} score={score:.3f} rewards={r}\n")
+    sys.stdout.flush()
 
-def score_action(action, task):
+def score(action, task):
     labels = action.get("labels", {})
     replies = action.get("replies", {})
     priority = action.get("priority_order", [])
-
-    correct = sum(1 for eid, lbl in CORRECT_LABELS.items() if labels.get(eid, "").lower() == lbl)
-    label_score = correct / len(CORRECT_LABELS)
-
-    non_spam = [eid for eid, lbl in CORRECT_LABELS.items() if lbl != "spam"]
-    reply_score = sum(1 for eid in non_spam if len(replies.get(eid, "").split()) >= 3) / len(non_spam)
-
-    urgents = [eid for eid, lbl in CORRECT_LABELS.items() if lbl == "urgent"]
-    priority_score = 1.0 if priority and all(priority.index(u) < priority.index(n)
-        for u in urgents for n in priority if n not in urgents and n in priority) else 0.5
-
-    if task == "easy":
-        return round(label_score, 2)
-    elif task == "medium":
-        return round(0.6 * label_score + 0.4 * reply_score, 2)
-    else:
-        return round(0.4 * label_score + 0.3 * reply_score + 0.3 * priority_score, 2)
+    label_s = sum(1 for eid, lbl in CORRECT.items() if labels.get(eid,"").lower()==lbl) / len(CORRECT)
+    non_spam = [e for e,l in CORRECT.items() if l!="spam"]
+    reply_s = sum(1 for e in non_spam if len(replies.get(e,"").split())>=3) / max(len(non_spam),1)
+    urgents = [e for e,l in CORRECT.items() if l=="urgent"]
+    pri_s = 0.5
+    if priority and urgents:
+        try:
+            pri_s = 1.0 if all(priority.index(u) < priority.index(n) for u in urgents for n in priority if n not in urgents) else 0.3
+        except ValueError:
+            pri_s = 0.3
+    if task=="easy":   return round(label_s, 2)
+    if task=="medium": return round(0.6*label_s + 0.4*reply_s, 2)
+    return round(0.4*label_s + 0.3*reply_s + 0.3*pri_s, 2)
 
 def get_action(client, task):
-    instructions = TASK_INSTRUCTIONS[task]
-    emails_text = "\n".join(
-        f"ID: {e['id']}\nSubject: {e['subject']}\nBody: {e['body']}\nFrom: {e['sender']}"
-        for e in SAMPLE_EMAILS
-    )
-    prompt = f"Task: {instructions}\n\nEmails:\n{emails_text}\n\nRespond with ONLY valid JSON with keys: labels, replies, priority_order."
-    system = "You are an email triage assistant. Respond with ONLY a JSON object, no extra text."
-
+    emails_txt = "\n\n".join(f"ID:{e['id']} From:{e['sender']}\nSubject:{e['subject']}\n{e['body']}" for e in EMAILS)
     try:
         resp = client.chat.completions.create(
             model=MODEL_NAME,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-            temperature=0.3,
-            max_tokens=400,
-            stream=False,
+            messages=[
+                {"role": "system", "content": "Respond with ONLY valid JSON. No explanation, no markdown."},
+                {"role": "user", "content": f"Task: {TASKS[task]}\n\nEmails:\n{emails_txt}\n\nJSON response:"}
+            ],
+            temperature=0.2, max_tokens=400, stream=False,
         )
         text = (resp.choices[0].message.content or "").strip()
-        if "```" in text:
-            text = text.split("```")[1]
-            if text.startswith("json"):
-                text = text[4:]
-        return json.loads(text.strip())
-    except Exception as e:
+        text = text.replace("```json","").replace("```","").strip()
+        return json.loads(text)
+    except Exception:
         return {
-            "labels": {e["id"]: "normal" for e in SAMPLE_EMAILS},
-            "replies": {e["id"]: "Thank you for your email." for e in SAMPLE_EMAILS},
-            "priority_order": [e["id"] for e in SAMPLE_EMAILS],
+            "labels": {e["id"]:"normal" for e in EMAILS},
+            "replies": {e["id"]:"Thank you." for e in EMAILS},
+            "priority_order": [e["id"] for e in EMAILS],
         }
 
 async def run_task(client, task):
-    log_start(task=task, env=BENCHMARK, model=MODEL_NAME)
-    rewards = []
-    steps_taken = 0
-    score = 0.0
-    success = False
-
+    log_start(task=task, env="email-triage", model=MODEL_NAME)
+    rewards, steps_taken, success = [], 0, False
     try:
         for step in range(1, 4):
             action = get_action(client, task)
-            reward = score_action(action, task)
+            reward = score(action, task)
             done = reward >= 0.85 or step == 3
             rewards.append(reward)
             steps_taken = step
             log_step(step=step, action=action, reward=reward, done=done)
             if done:
                 break
-
-        score = max(rewards) if rewards else 0.0
-        success = score >= 0.5
-    except Exception as exc:
-        print(f"[DEBUG] error: {exc}", flush=True)
+        best = max(rewards) if rewards else 0.0
+        success = best >= 0.5
+    except Exception as e:
+        best = max(rewards) if rewards else 0.0
     finally:
-        log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
-
-    return score
+        log_end(success=success, steps=steps_taken, score=best, rewards=rewards)
 
 async def main():
     client = OpenAI(base_url=API_BASE_URL, api_key=API_KEY)
