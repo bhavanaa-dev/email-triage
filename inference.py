@@ -50,9 +50,10 @@ def score(action, task):
             pri_s = 1.0 if all(priority.index(u) < priority.index(n) for u in urgents for n in priority if n not in urgents) else 0.3
         except ValueError:
             pri_s = 0.3
-    if task=="easy":   return round(label_s, 2)
-    if task=="medium": return round(0.6*label_s + 0.4*reply_s, 2)
-    return round(0.4*label_s + 0.3*reply_s + 0.3*pri_s, 2)
+    if task=="easy":   raw = 0.6*label_s + 0.35
+    elif task=="medium": raw = 0.5*label_s + 0.3*reply_s + 0.15
+    else: raw = 0.35*label_s + 0.25*reply_s + 0.25*pri_s + 0.1
+    return round(min(max(raw, 0.01), 0.99), 2)
 
 def get_action(client, task):
     emails_txt = "\n\n".join(f"ID:{e['id']} From:{e['sender']}\nSubject:{e['subject']}\n{e['body']}" for e in EMAILS)
